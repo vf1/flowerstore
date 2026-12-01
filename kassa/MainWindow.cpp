@@ -1,11 +1,10 @@
 #include "MainWindow.h"
 
 #include <QCheckBox>
-#include <QHBoxLayout>
+#include <QColor>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QLineEdit>
 #include <QListWidget>
 #include <QLabel>
 #include <QNetworkReply>
@@ -39,17 +38,16 @@ MainWindow::MainWindow(const QString &apiBase, QWidget *parent)
   auto *central = new QWidget(this);
   auto *top = new QVBoxLayout(central);
 
-  auto *apiRow = new QHBoxLayout();
-  apiEdit_ = new QLineEdit(api_, this);
-  apiEdit_->setPlaceholderText("http://localhost:8080");
-  refreshBtn_ = new QPushButton("Обновить", this);
-  apiRow->addWidget(apiEdit_, 1);
-  apiRow->addWidget(refreshBtn_);
-  top->addLayout(apiRow);
-
   auto *split = new QSplitter(this);
-  list_ = new QListWidget(split);
-  split->addWidget(list_);
+
+  auto *left = new QWidget(split);
+  auto *lv = new QVBoxLayout(left);
+  lv->setContentsMargins(0, 0, 0, 0);
+  refreshBtn_ = new QPushButton("Обновить", left);
+  list_ = new QListWidget(left);
+  lv->addWidget(refreshBtn_);
+  lv->addWidget(list_, 1);
+  split->addWidget(left);
 
   auto *right = new QWidget(split);
   auto *rv = new QVBoxLayout(right);
@@ -64,9 +62,12 @@ MainWindow::MainWindow(const QString &apiBase, QWidget *parent)
   rv->addWidget(detail_);
   rv->addWidget(issueBtn_);
   rv->addWidget(reconcileBtn_);
-  rv->addWidget(chaosBox_);
   rv->addWidget(state_);
   rv->addStretch(1);
+  rv->addWidget(chaosBox_);
+  auto *apiLabel = new QLabel(api_, right);
+  apiLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+  rv->addWidget(apiLabel);
   split->addWidget(right);
   split->setStretchFactor(0, 1);
   split->setStretchFactor(1, 1);
@@ -86,7 +87,7 @@ MainWindow::MainWindow(const QString &apiBase, QWidget *parent)
 }
 
 QNetworkRequest MainWindow::req(const QString &path) const {
-  QNetworkRequest r(QUrl(apiEdit_->text().trimmed() + path));
+  QNetworkRequest r(QUrl(api_ + path));
   r.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
   r.setTransferTimeout(10000);
   return r;
@@ -107,15 +108,18 @@ void MainWindow::setBusy(bool busy) {
 
 void MainWindow::upsertRow(const KassaOrder &o) {
   orders_[o.id] = o;
+  const QBrush stBrush = o.status == "ISSUED" ? QBrush(QColor(0x1a, 0x7f, 0x37)) : QBrush();
   for (int i = 0; i < list_->count(); ++i) {
     auto *it = list_->item(i);
     if (it->data(Qt::UserRole).toString() == o.id) {
       it->setText(o.id + " — " + statusRu(o.status));
+      it->setForeground(stBrush);
       return;
     }
   }
   auto *it = new QListWidgetItem(o.id + " — " + statusRu(o.status), list_);
   it->setData(Qt::UserRole, o.id);
+  it->setForeground(stBrush);
 }
 
 void MainWindow::updateDetail() {
@@ -127,7 +131,13 @@ void MainWindow::updateDetail() {
     return;
   }
   const auto o = orders_.value(id);
-  detail_->setText(QString("Заказ %1\nСтатус: %2\n%3").arg(o.id, statusRu(o.status), o.detail));
+  detail_->setTextFormat(Qt::RichText);
+  const QString st = o.status == "ISSUED"
+                         ? "<span style=\"color:#1a7f37\"><b>Выдан</b></span>"
+                         : "Новый";
+  detail_->setText(QString("Заказ %1<br>Статус: %2<br>%3")
+                       .arg(o.id.toHtmlEscaped(), st,
+                            o.detail.toHtmlEscaped().replace("\n", "<br>")));
   const bool busy = !pendingIssueId_.isEmpty();
   issueBtn_->setDisabled(busy || o.status != "NEW");
   reconcileBtn_->setDisabled(busy || id.isEmpty());

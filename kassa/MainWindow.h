@@ -6,7 +6,6 @@
 
 class QListWidget;
 class QLabel;
-class QLineEdit;
 class QPushButton;
 class QCheckBox;
 class QListWidgetItem;
@@ -43,7 +42,6 @@ class MainWindow : public QMainWindow {
   QMap<QString, KassaOrder> orders_;
   QString pendingIssueId_;
 
-  QLineEdit *apiEdit_;
   QListWidget *list_;
   QLabel *detail_;
   QLabel *state_;
