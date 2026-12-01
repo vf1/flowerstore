@@ -1,0 +1,30 @@
+<h1>Заказы</h1>
+<p>
+  <input #file type="file" hidden accept=".json,application/json" (change)="onFile($event)" [disabled]="busy()" />
+  <button (click)="file.click()" [disabled]="busy()">Загрузить заказ</button>
+  <button (click)="load()" [disabled]="busy()">Обновить</button>
+</p>
+@if (busy()) {
+  <p>Загрузка…</p>
+}
+<p>{{ msg() }}</p>
+<table>
+  <thead>
+    <tr><th>Заказ</th><th>SKU</th><th>Название</th><th>Кол-во</th></tr>
+  </thead>
+  @for (o of orders(); track o.id) {
+    <tbody>
+      <tr class="order">
+        <td colspan="4">{{ o.id }} — {{ label(o.status) }}</td>
+      </tr>
+      @for (i of o.items; track i.sku) {
+        <tr>
+          <td></td>
+          <td>{{ i.sku }}</td>
+          <td>{{ i.name }}</td>
+          <td>{{ i.qty }}</td>
+        </tr>
+      }
+    </tbody>
+  }
+</table>
