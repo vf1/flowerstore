@@ -227,6 +227,85 @@ func TestIssueIdempotent(t *testing.T) {
 	}
 }
 
+func TestConcurrentImportAndIssue(t *testing.T) {
+	s := newTestServer(t)
+	if code, _, _ := s.postImport(orderFixture); code != http.StatusCreated {
+		t.Fatalf("import: code=%d", code)
+	}
+
+	const nImport = 4
+	const nIssue = 4
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	importCodes := make([]int, nImport)
+	importResps := make([]importResp, nImport)
+	importErrs := make([]error, nImport)
+	issueCodes := make([]int, nIssue)
+	issueResps := make([]issueResp, nIssue)
+	issueErrs := make([]error, nIssue)
+	for i := range nImport {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			code, resp, err := s.postImport(orderFixture)
+			importCodes[i] = code
+			importResps[i] = resp
+			importErrs[i] = err
+		}()
+	}
+	for i := range nIssue {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			code, resp, err := s.postIssue("MP-1001", "")
+			issueCodes[i] = code
+			issueResps[i] = resp
+			issueErrs[i] = err
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	for i := range nImport {
+		if importErrs[i] != nil || importCodes[i] != http.StatusOK {
+			t.Fatalf("import %d: code=%d err=%v", i, importCodes[i], importErrs[i])
+		}
+		if len(importResps[i].Existed) != 1 || importResps[i].Orders[0].Status != StatusIssued && importResps[i].Orders[0].Status != StatusNew {
+			t.Fatalf("import %d: resp=%+v", i, importResps[i])
+		}
+	}
+	issued := 0
+	for i := range nIssue {
+		if issueErrs[i] != nil || issueCodes[i] != http.StatusOK {
+			t.Fatalf("issue %d: code=%d err=%v", i, issueCodes[i], issueErrs[i])
+		}
+		switch issueResps[i].Result {
+		case "issued":
+			issued++
+		case "already_issued":
+		default:
+			t.Fatalf("issue %d: result=%q", i, issueResps[i].Result)
+		}
+		if issueResps[i].Status != StatusIssued {
+			t.Fatalf("issue %d: status=%q", i, issueResps[i].Status)
+		}
+	}
+	if issued != 1 {
+		t.Fatalf("issued=%d, want 1", issued)
+	}
+
+	orders := s.list()
+	if len(orders.Orders) != 1 || orders.Orders[0].Status != StatusIssued {
+		t.Fatalf("list at end: %+v", orders.Orders)
+	}
+	code, ir, err := s.postImport(orderFixture)
+	if err != nil || code != http.StatusOK || len(ir.Existed) != 1 || ir.Orders[0].Status != StatusIssued {
+		t.Fatalf("reimport: code=%d resp=%+v err=%v", code, ir, err)
+	}
+}
+
 func TestIssueUnknown(t *testing.T) {
 	s := newTestServer(t)
 	code, _, err := s.postIssue("NOPE", "")
