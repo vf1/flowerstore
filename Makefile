@@ -2,8 +2,10 @@ ADDR ?= :8080
 DB ?= $(CURDIR)/bin/flowerstore.db
 WEB_HOST ?= 0.0.0.0
 WEB_PORT ?= 4200
+API_URL ?= http://localhost:8080
+KASSA_BUILD_DIR ?= $(CURDIR)/bin/kassa-build
 
-.PHONY: back-build back-run back-test web-run web-build
+.PHONY: back-build back-run back-test web-run web-build kassa-build kassa-run
 
 back-build:
 	mkdir -p bin && cd backend && go build -o ../bin/flowerstore .
@@ -19,3 +21,9 @@ web-run:
 
 web-build:
 	cd web && [ -d node_modules ] || npm install && NG_CLI_ANALYTICS=false npx ng build
+
+kassa-build:
+	mkdir -p $(KASSA_BUILD_DIR) && cmake -S kassa -B $(KASSA_BUILD_DIR) -DCMAKE_BUILD_TYPE=Release && cmake --build $(KASSA_BUILD_DIR)
+
+kassa-run: kassa-build
+	API_URL=$(API_URL) $(KASSA_BUILD_DIR)/kassa $${KASSA_ARGS:-}
