@@ -64,7 +64,7 @@ func (s *Store) Close() error {
 }
 
 func utcnow() string {
-	return time.Now().UTC().Format(time.RFC3339)
+	return time.Now().UTC().Format(time.RFC3339Nano)
 }
 
 func scanOrder(row *sql.Row) (Order, bool, error) {
@@ -128,13 +128,22 @@ func (s *Store) ImportOrder(id, items string) (Order, bool, error) {
 	}
 	if n, _ := res.RowsAffected(); n == 1 {
 		o, found, err := s.GetOrder(id)
-		if err != nil || !found {
-			return o, true, err
+		if err != nil {
+			return Order{}, false, err
+		}
+		if !found {
+			return Order{}, false, fmt.Errorf("order %s not found after insert", id)
 		}
 		return o, true, nil
 	}
-	o, _, err := s.GetOrder(id)
-	return o, false, err
+	o, found, err := s.GetOrder(id)
+	if err != nil {
+		return Order{}, false, err
+	}
+	if !found {
+		return Order{}, false, fmt.Errorf("order %s not found after conflict", id)
+	}
+	return o, false, nil
 }
 
 func (s *Store) IssueOrder(id string) (Order, string, bool, error) {
@@ -149,14 +158,20 @@ func (s *Store) IssueOrder(id string) (Order, string, bool, error) {
 	}
 	if n, _ := res.RowsAffected(); n == 1 {
 		o, found, err := s.GetOrder(id)
-		if err != nil || !found {
-			return o, "issued", true, err
+		if err != nil {
+			return Order{}, "", false, err
+		}
+		if !found {
+			return Order{}, "", false, fmt.Errorf("order %s not found after issue", id)
 		}
 		return o, "issued", true, nil
 	}
 	o, found, err := s.GetOrder(id)
-	if err != nil || !found {
+	if err != nil {
 		return Order{}, "", false, err
+	}
+	if !found {
+		return Order{}, "", false, nil
 	}
 	return o, "already_issued", true, nil
 }

@@ -60,14 +60,17 @@ func (h *handler) importOrders(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "orders is empty")
 		return
 	}
-	created := []string{}
-	existed := []string{}
-	states := []Order{}
 	for i, o := range req.Orders {
 		if o.ID == "" {
 			writeError(w, http.StatusBadRequest, fmt.Sprintf("orders[%d].id is empty", i))
 			return
 		}
+	}
+	created := []string{}
+	existed := []string{}
+	states := []Order{}
+	raws := make([]string, len(req.Orders))
+	for i, o := range req.Orders {
 		items := o.Items
 		if items == nil {
 			items = []importItem{}
@@ -77,7 +80,13 @@ func (h *handler) importOrders(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid items")
 			return
 		}
-		st, isNew, err := h.store.ImportOrder(o.ID, string(raw))
+		raws[i] = string(raw)
+	}
+	// Пакет без транзакции: проверки 400 — до записи, а 500 посреди пакета
+	// может оставить частичную вставку. Не усложняли: по условию в файле
+	// один заказ, а повтор безопасен (импорт идемпотентен через ON CONFLICT DO NOTHING).
+	for i, o := range req.Orders {
+		st, isNew, err := h.store.ImportOrder(o.ID, raws[i])
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "db error")
 			return
