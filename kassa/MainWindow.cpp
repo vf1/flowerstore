@@ -11,14 +11,25 @@
 #include <QNetworkReply>
 #include <QPushButton>
 #include <QSplitter>
+#include <QUrl>
 #include <QVBoxLayout>
 #include <QWidget>
 
 namespace {
 
-QString statusRu(const QString &s) { return s == "ISSUED" ? "Выдан" : "Новый"; }
+QString statusRu(const QString &s) {
+  if (s == "ISSUED") return "Выдан";
+  if (s == "NEW") return "Новый";
+  return "Неизвестно";
+}
 
 inline bool isOrderStatus(const QString &s) { return s == "NEW" || s == "ISSUED"; }
+
+inline QBrush statusBrush(const QString &s) {
+  if (s == "ISSUED") return QBrush(QColor(0x1a, 0x7f, 0x37));
+  if (s == "NEW") return QBrush();
+  return QBrush(QColor(0xb0, 0x1e, 0x1e));  // Неизвестно: parse* не пускает в orders_, ветка оборонительная
+}
 
 inline int httpCode(QNetworkReply *rep) {
   return rep->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -33,14 +44,22 @@ inline HttpOutcome classifyReply(QNetworkReply *rep) {
   return HttpOutcome::Ok;
 }
 
+inline QString encodedId(const QString &id) {
+  return QString::fromLatin1(QUrl::toPercentEncoding(id));
+}
+
 QString formatItems(const QJsonValue &items) {
   if (!items.isArray()) return QString();
   QStringList lines;
   for (const auto &v : items.toArray()) {
     const auto o = v.toObject();
-    lines << QString("%1 × %2 — %3")
-                 .arg(o.value("sku").toString(), o.value("qty").toVariant().toString(),
-                      o.value("name").toString());
+    QString sku = o.value("sku").toString();
+    if (sku.isEmpty()) sku = "?";
+    QString qty = o.value("qty").toVariant().toString();
+    if (qty.isEmpty()) qty = "?";
+    QString name = o.value("name").toString();
+    if (name.isEmpty()) name = "?";
+    lines << QString("%1 × %2 — %3").arg(sku, qty, name);
   }
   return lines.join("\n");
 }
@@ -187,13 +206,14 @@ void MainWindow::setState(const QString &text) { state_->setText(text); }
 void MainWindow::setBusy(bool busy) {
   refreshBtn_->setDisabled(busy);
   reconcileBtn_->setDisabled(busy || currentId().isEmpty());
+  // fail-closed: «Выдать» только для NEW; ISSUED и «Неизвестно» заблокированы
   issueBtn_->setDisabled(busy || currentId().isEmpty() ||
                          orders_.value(currentId()).status != "NEW");
 }
 
 void MainWindow::upsertRow(const KassaOrder &o) {
   orders_[o.id] = o;
-  const QBrush stBrush = o.status == "ISSUED" ? QBrush(QColor(0x1a, 0x7f, 0x37)) : QBrush();
+  const QBrush stBrush = statusBrush(o.status);
   for (int i = 0; i < list_->count(); ++i) {
     auto *it = list_->item(i);
     if (it->data(Qt::UserRole).toString() == o.id) {
@@ -217,9 +237,13 @@ void MainWindow::updateDetail() {
   }
   const auto o = orders_.value(id);
   detail_->setTextFormat(Qt::RichText);
-  const QString st = o.status == "ISSUED"
-                         ? "<span style=\"color:#1a7f37\"><b>Выдан</b></span>"
-                         : "Новый";
+  QString st;
+  if (o.status == "ISSUED")
+    st = "<span style=\"color:#1a7f37\"><b>Выдан</b></span>";
+  else if (o.status == "NEW")
+    st = "Новый";
+  else
+    st = "Неизвестно";
   detail_->setText(QString("Заказ %1<br>Статус: %2<br>%3")
                        .arg(o.id.toHtmlEscaped(), st,
                             o.detail.toHtmlEscaped().replace("\n", "<br>")));
@@ -277,7 +301,7 @@ void MainWindow::issueCurrent() {
   pendingIssueId_ = id;
   setBusy(true);
   setState("подтверждение не получено, запрос выполняется…");
-  QString path = "/api/orders/" + QUrl::toPercentEncoding(id) + "/issue";
+  QString path = "/api/orders/" + encodedId(id) + "/issue";
   if (chaosBox_->isChecked()) path += "?chaos_drop=1";
   QNetworkReply *rep = net_->post(req(path), QByteArray());
   connect(rep, &QNetworkReply::finished, this, [this, rep, id] {
@@ -318,7 +342,7 @@ void MainWindow::reconcileCurrent() {
   reconciling_ = true;
   setBusy(true);
   setState("сверка с сервером…");
-  QNetworkReply *rep = net_->get(req("/api/orders/" + QUrl::toPercentEncoding(id)));
+  QNetworkReply *rep = net_->get(req("/api/orders/" + encodedId(id)));
   connect(rep, &QNetworkReply::finished, this, [this, rep, id] {
     rep->deleteLater();
     reconciling_ = false;
@@ -347,6 +371,9 @@ void MainWindow::reconcileCurrent() {
       upsertRow(o);
     }
     if (currentId() == id) updateDetail();
-    setState("сверка: " + statusRu(orders_.value(id).status));
+    if (!orders_.contains(id))
+      setState("заказа нет в списке — обновите список");
+    else
+      setState("сверка: " + statusRu(orders_.value(id).status));
   });
 }
