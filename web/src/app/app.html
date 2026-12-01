@@ -14,6 +14,15 @@
     <p class="hint">{{ listMsg() }}</p>
   </div>
 </div>
+@if (!loaded()) {
+  <p class="hint">Загрузка…</p>
+} @else if (orders().length === 0) {
+  @if (listError()) {
+    <p class="hint">Список недоступен — проверьте сервер</p>
+  } @else {
+    <p class="hint">Нет заказов — выберите файл для загрузки</p>
+  }
+} @else {
 <table>
   <thead>
     <tr><th>Заказ</th><th>SKU</th><th>Название</th><th>Кол-во</th></tr>
@@ -23,7 +32,7 @@
       <tr class="order" [class.issued]="o.status === 'ISSUED'">
         <td colspan="4">{{ o.id }} — <span class="st">{{ label(o.status) }}</span></td>
       </tr>
-      @for (i of o.items; track i.sku) {
+      @for (i of (o.items ?? []); track $index) {
         <tr>
           <td></td>
           <td>{{ i.sku }}</td>
@@ -34,3 +43,4 @@
     </tbody>
   }
 </table>
+}

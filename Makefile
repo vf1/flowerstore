@@ -20,7 +20,7 @@ back-seed:
 	for f in seed/*.json; do curl -s -X POST $(API_URL)/api/orders/import -d @$$f > /dev/null; done && curl -s $(API_URL)/api/orders
 
 web-run:
-	cd web && [ -d node_modules ] || npm install && NG_CLI_ANALYTICS=false npx ng serve --host $(WEB_HOST) --port $(WEB_PORT)
+	cd web && [ -d node_modules ] || npm install && NG_CLI_ANALYTICS=false npx ng serve --host $(WEB_HOST) --port $(WEB_PORT) --proxy-config proxy.conf.json
 
 web-build:
 	cd web && [ -d node_modules ] || npm install && NG_CLI_ANALYTICS=false npx ng build
