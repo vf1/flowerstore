@@ -5,6 +5,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QJsonParseError>
 #include <QListWidget>
 #include <QLabel>
 #include <QNetworkReply>
@@ -17,6 +18,21 @@ namespace {
 
 QString statusRu(const QString &s) { return s == "ISSUED" ? "Выдан" : "Новый"; }
 
+inline bool isOrderStatus(const QString &s) { return s == "NEW" || s == "ISSUED"; }
+
+inline int httpCode(QNetworkReply *rep) {
+  return rep->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+}
+
+enum class HttpOutcome { Ok, NotFound, Error };
+
+inline HttpOutcome classifyReply(QNetworkReply *rep) {
+  const int http = httpCode(rep);
+  if (http == 404) return HttpOutcome::NotFound;
+  if (rep->error() != QNetworkReply::NoError || http != 200) return HttpOutcome::Error;
+  return HttpOutcome::Ok;
+}
+
 QString formatItems(const QJsonValue &items) {
   if (!items.isArray()) return QString();
   QStringList lines;
@@ -27,6 +43,74 @@ QString formatItems(const QJsonValue &items) {
                       o.value("name").toString());
   }
   return lines.join("\n");
+}
+
+struct ParsedOrder {
+  QString id;
+  QString status;
+  QString detail;
+};
+
+bool parseOrderObject(const QJsonObject &o, ParsedOrder *out) {
+  const QString id = o.value("id").toString();
+  const QString status = o.value("status").toString();
+  const QJsonValue items = o.value("items");
+  if (id.isEmpty() || !isOrderStatus(status) || !items.isArray()) return false;
+  if (out) *out = {id, status, formatItems(items)};
+  return true;
+}
+
+bool parseOrderList(const QByteArray &raw, QList<ParsedOrder> *out) {
+  QJsonParseError pe;
+  const auto doc = QJsonDocument::fromJson(raw, &pe);
+  if (pe.error != QJsonParseError::NoError || !doc.isObject()) return false;
+  const auto arrVal = doc.object().value("orders");
+  if (!arrVal.isArray()) return false;
+  const auto arr = arrVal.toArray();
+  QList<ParsedOrder> tmp;
+  tmp.reserve(arr.size());
+  for (const auto &v : arr) {
+    if (!v.isObject()) return false;
+    ParsedOrder p;
+    if (!parseOrderObject(v.toObject(), &p)) return false;
+    tmp << p;
+  }
+  if (out) *out = tmp;
+  return true;
+}
+
+struct OrderDetail {
+  QString status;
+  QString detail;
+};
+
+bool parseOrderDetail(const QByteArray &raw, OrderDetail *out) {
+  QJsonParseError pe;
+  const auto doc = QJsonDocument::fromJson(raw, &pe);
+  if (pe.error != QJsonParseError::NoError || !doc.isObject()) return false;
+  const auto obj = doc.object();
+  const QString status = obj.value("status").toString();
+  const auto items = obj.value("items");
+  if (!isOrderStatus(status) || !items.isArray()) return false;
+  if (out) *out = {status, formatItems(items)};
+  return true;
+}
+
+struct IssueResult {
+  QString result;  // issued | already_issued
+};
+
+bool parseIssueResult(const QByteArray &raw, IssueResult *out) {
+  QJsonParseError pe;
+  const auto doc = QJsonDocument::fromJson(raw, &pe);
+  if (pe.error != QJsonParseError::NoError || !doc.isObject()) return false;
+  const auto obj = doc.object();
+  const QString result = obj.value("result").toString();
+  const QString status = obj.value("status").toString();
+  if ((result != "issued" && result != "already_issued") || status != "ISSUED")
+    return false;
+  if (out) *out = {result};
+  return true;
 }
 
 }  // namespace
@@ -102,6 +186,7 @@ void MainWindow::setState(const QString &text) { state_->setText(text); }
 
 void MainWindow::setBusy(bool busy) {
   refreshBtn_->setDisabled(busy);
+  reconcileBtn_->setDisabled(busy || currentId().isEmpty());
   issueBtn_->setDisabled(busy || currentId().isEmpty() ||
                          orders_.value(currentId()).status != "NEW");
 }
@@ -138,7 +223,7 @@ void MainWindow::updateDetail() {
   detail_->setText(QString("Заказ %1<br>Статус: %2<br>%3")
                        .arg(o.id.toHtmlEscaped(), st,
                             o.detail.toHtmlEscaped().replace("\n", "<br>")));
-  const bool busy = !pendingIssueId_.isEmpty();
+  const bool busy = fetching_ || reconciling_ || !pendingIssueId_.isEmpty();
   issueBtn_->setDisabled(busy || o.status != "NEW");
   reconcileBtn_->setDisabled(busy || id.isEmpty());
 }
@@ -146,26 +231,31 @@ void MainWindow::updateDetail() {
 void MainWindow::onSelectionChanged() { updateDetail(); }
 
 void MainWindow::fetchOrders() {
+  if (fetching_ || reconciling_ || !pendingIssueId_.isEmpty()) return;
+  fetching_ = true;
   setBusy(true);
   setState("загрузка списка…");
   QNetworkReply *rep = net_->get(req("/api/orders"));
   connect(rep, &QNetworkReply::finished, this, [this, rep] {
     rep->deleteLater();
+    fetching_ = false;
     setBusy(false);
-    if (rep->error() != QNetworkReply::NoError) {
+    if (classifyReply(rep) != HttpOutcome::Ok) {
       setState("нет связи с сервером: " + rep->errorString());
       updateDetail();
       return;
     }
-    const auto doc = QJsonDocument::fromJson(rep->readAll());
-    const auto arr = doc.object().value("orders").toArray();
+    QList<ParsedOrder> parsed;
+    if (!parseOrderList(rep->readAll(), &parsed)) {
+      setState("некорректный ответ сервера — список не изменён");
+      updateDetail();
+      return;
+    }
     const QString keep = currentId();
     list_->clear();
     orders_.clear();
-    for (const auto &v : arr) {
-      const auto o = v.toObject();
-      upsertRow({o.value("id").toString(), o.value("status").toString(),
-                 formatItems(o.value("items"))});
+    for (const auto &p : parsed) {
+      upsertRow({p.id, p.status, p.detail});
     }
     if (!keep.isEmpty()) {
       for (int i = 0; i < list_->count(); ++i) {
@@ -183,6 +273,7 @@ void MainWindow::fetchOrders() {
 void MainWindow::issueCurrent() {
   const QString id = currentId();
   if (id.isEmpty()) return;
+  if (fetching_ || reconciling_ || !pendingIssueId_.isEmpty()) return;
   pendingIssueId_ = id;
   setBusy(true);
   setState("подтверждение не получено, запрос выполняется…");
@@ -193,39 +284,66 @@ void MainWindow::issueCurrent() {
     rep->deleteLater();
     pendingIssueId_.clear();
     setBusy(false);
-    if (rep->error() != QNetworkReply::NoError) {
+    const auto outcome = classifyReply(rep);
+    if (outcome == HttpOutcome::NotFound) {
+      setState("заказ не найден на сервере");
+      updateDetail();
+      return;
+    }
+    if (outcome != HttpOutcome::Ok) {
       setState("результат неизвестен — нажмите «Сверить»: " + rep->errorString());
       updateDetail();
       return;
     }
-    const auto obj = QJsonDocument::fromJson(rep->readAll()).object();
-    const QString result = obj.value("result").toString();
+    IssueResult r;
+    if (!parseIssueResult(rep->readAll(), &r)) {
+      setState("результат неизвестен — нажмите «Сверить»: некорректный ответ сервера");
+      updateDetail();
+      return;
+    }
     if (orders_.contains(id)) {
       auto o = orders_.value(id);
-      o.status = obj.value("status").toString("ISSUED");
+      o.status = "ISSUED";
       upsertRow(o);
     }
     if (currentId() == id) updateDetail();
-    setState(result == "already_issued" ? "уже был выдан (already_issued)" : "выдан (issued)");
+    setState(r.result == "already_issued" ? "уже был выдан (already_issued)" : "выдан (issued)");
   });
 }
 
 void MainWindow::reconcileCurrent() {
   const QString id = currentId();
   if (id.isEmpty()) return;
+  if (fetching_ || reconciling_ || !pendingIssueId_.isEmpty()) return;
+  reconciling_ = true;
+  setBusy(true);
   setState("сверка с сервером…");
   QNetworkReply *rep = net_->get(req("/api/orders/" + QUrl::toPercentEncoding(id)));
   connect(rep, &QNetworkReply::finished, this, [this, rep, id] {
     rep->deleteLater();
-    if (rep->error() != QNetworkReply::NoError) {
-      setState("нет связи с сервером: " + rep->errorString());
+    reconciling_ = false;
+    setBusy(false);
+    const auto outcome = classifyReply(rep);
+    if (outcome == HttpOutcome::NotFound) {
+      setState("заказ не найден на сервере");
+      updateDetail();
       return;
     }
-    const auto obj = QJsonDocument::fromJson(rep->readAll()).object();
+    if (outcome != HttpOutcome::Ok) {
+      setState("нет связи с сервером: " + rep->errorString());
+      updateDetail();
+      return;
+    }
+    OrderDetail d;
+    if (!parseOrderDetail(rep->readAll(), &d)) {
+      setState("сверка не удалась: некорректный ответ сервера");
+      updateDetail();
+      return;
+    }
     if (orders_.contains(id)) {
       auto o = orders_.value(id);
-      o.status = obj.value("status").toString(o.status);
-      o.detail = formatItems(obj.value("items"));
+      o.status = d.status;
+      o.detail = d.detail;
       upsertRow(o);
     }
     if (currentId() == id) updateDetail();

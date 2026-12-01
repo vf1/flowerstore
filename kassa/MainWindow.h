@@ -41,6 +41,8 @@ class MainWindow : public QMainWindow {
   QNetworkAccessManager *net_;
   QMap<QString, KassaOrder> orders_;
   QString pendingIssueId_;
+  bool fetching_ = false;
+  bool reconciling_ = false;
 
   QListWidget *list_;
   QLabel *detail_;
