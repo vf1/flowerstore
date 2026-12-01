@@ -1,21 +1,27 @@
 <h1>Заказы</h1>
-<p>
-  <input #file type="file" hidden accept=".json,application/json" (change)="onFile($event)" [disabled]="busy()" />
-  <button (click)="file.click()" [disabled]="busy()">Загрузить заказ</button>
-  <button (click)="load()" [disabled]="busy()">Обновить</button>
-</p>
-@if (busy()) {
-  <p>Загрузка…</p>
-}
-<p>{{ msg() }}</p>
+<div class="toolbar">
+  <div>
+    <input #file type="file" hidden accept=".json,application/json" (change)="onFile($event)" [disabled]="busy() || refreshing()" />
+    <button (click)="file.click()" [disabled]="busy() || refreshing()">Загрузить заказ</button>
+    @if (busy()) {
+      <p class="hint">Загрузка…</p>
+    } @else {
+      <p class="hint">{{ importMsg() }}</p>
+    }
+  </div>
+  <div class="right">
+    <button (click)="load()" [disabled]="busy() || refreshing()">Обновить</button>
+    <p class="hint">{{ listMsg() }}</p>
+  </div>
+</div>
 <table>
   <thead>
     <tr><th>Заказ</th><th>SKU</th><th>Название</th><th>Кол-во</th></tr>
   </thead>
   @for (o of orders(); track o.id) {
     <tbody>
-      <tr class="order">
-        <td colspan="4">{{ o.id }} — {{ label(o.status) }}</td>
+      <tr class="order" [class.issued]="o.status === 'ISSUED'">
+        <td colspan="4">{{ o.id }} — <span class="st">{{ label(o.status) }}</span></td>
       </tr>
       @for (i of o.items; track i.sku) {
         <tr>
